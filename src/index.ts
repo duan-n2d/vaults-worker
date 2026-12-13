@@ -2,10 +2,14 @@ import { decodeUtf8, decrypt, encodeUtf8, encrypt, importMasterKey, sha256Hex } 
 
 interface Env { DB: D1Database; MASTER_KEY?: string }
 type Token = { id: string; can_write: 0 | 1 }
-type Metadata = { name: string; version: number; description: string | null; updated_at: string }
+const secretTypes = ['generic', 'api_key', 'access_token', 'app_password', 'database_credentials', 'encryption_key'] as const
+type SecretType = typeof secretTypes[number]
+const isSecretType = (value: unknown): value is SecretType =>
+  typeof value === 'string' && (secretTypes as readonly string[]).includes(value)
+type Metadata = { name: string; version: number; description: string | null; updated_at: string; type: SecretType }
 type BlobValue = number[] | ArrayBuffer
 type Secret = Metadata & { ciphertext: BlobValue; iv: BlobValue }
-type VersionRow = { version: number; description: string | null; active: 0 | 1 }
+type VersionRow = { version: number; description: string | null; secret_type: SecretType; active: 0 | 1 }
 type Action = 'list' | 'read' | 'create' | 'update' | 'delete'
 const limit = 64 * 1024
 const descriptionLimit = 1024
@@ -82,9 +86,10 @@ async function readLimited(request: Request): Promise<unknown> {
 async function readPut(request: Request) {
   const body = await readLimited(request)
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new InputError('invalid_body', 400)
-  const { value, description } = body as { value?: unknown; description?: unknown }
+  const { value, description, type } = body as { value?: unknown; description?: unknown; type?: unknown }
   if (typeof value !== 'string' || (description !== undefined && typeof description !== 'string'))
     throw new InputError('invalid_body', 400)
+  if (type !== undefined && !isSecretType(type)) throw new InputError('invalid_secret_type', 400)
   const bytes = encodeUtf8(value)
   if (bytes.byteLength > limit) throw new InputError('value_too_large', 413)
   if (decodeUtf8(bytes) !== value) throw new InputError('invalid_unicode', 400)
@@ -93,7 +98,7 @@ async function readPut(request: Request) {
     if (desc.byteLength > descriptionLimit) throw new InputError('description_too_large', 413)
     if (decodeUtf8(desc) !== description) throw new InputError('invalid_unicode', 400)
   }
-  return { bytes, description }
+  return { bytes, description, type }
 }
 
 function checked<T>(results: D1Result<T>[]): D1Result<T>[] {
@@ -102,18 +107,19 @@ function checked<T>(results: D1Result<T>[]): D1Result<T>[] {
 }
 
 async function put(request: Request, env: Env, token: Token, name: string, ip: string | null) {
-  const { bytes, description } = await readPut(request)
+  const { bytes, description, type } = await readPut(request)
   const key = await importMasterKey(env.MASTER_KEY)
   try {
     for (let attempt = 0; attempt < 6; attempt++) {
       const old = await env.DB.prepare(
-        'SELECT version, description, (ciphertext IS NOT NULL) AS active FROM secrets WHERE name = ?',
+        'SELECT version, description, secret_type, (ciphertext IS NOT NULL) AS active FROM secrets WHERE name = ?',
       ).bind(name).first<VersionRow>()
       const version = (old?.version ?? 0) + 1
       if (!Number.isSafeInteger(version)) throw new Error('Version overflow')
       const { ciphertext, iv } = await encrypt(key, name, version, bytes)
       const at = new Date().toISOString()
       const desc = description ?? old?.description ?? null
+      const category = type ?? (old?.active ? old.secret_type : 'generic')
       // Both audit and mutation use the same guard in one D1 transaction.
       // Hidden tombstones keep versions unique even across delete/recreate.
       const guard = old
@@ -121,10 +127,10 @@ async function put(request: Request, env: Env, token: Token, name: string, ip: s
             params: [name, old.version, old.active] }
         : { sql: 'NOT EXISTS (SELECT 1 FROM secrets WHERE name = ?)', params: [name] }
       const mutate = old
-        ? env.DB.prepare('UPDATE secrets SET version = ?, ciphertext = ?, iv = ?, description = ?, updated_at = ? WHERE name = ? AND version = ? AND (ciphertext IS NOT NULL) = ?')
-            .bind(version, ciphertext, iv, desc, at, name, old.version, old.active)
-        : env.DB.prepare('INSERT INTO secrets (name, version, ciphertext, iv, description, updated_at) SELECT ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM secrets WHERE name = ?)')
-            .bind(name, version, ciphertext, iv, desc, at, name)
+        ? env.DB.prepare('UPDATE secrets SET version = ?, ciphertext = ?, iv = ?, description = ?, updated_at = ?, secret_type = ? WHERE name = ? AND version = ? AND (ciphertext IS NOT NULL) = ?')
+            .bind(version, ciphertext, iv, desc, at, category, name, old.version, old.active)
+        : env.DB.prepare('INSERT INTO secrets (name, version, ciphertext, iv, description, updated_at, secret_type) SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM secrets WHERE name = ?)')
+            .bind(name, version, ciphertext, iv, desc, at, category, name)
       const [auditResult, change] = checked(await env.DB.batch([
         audit(env.DB, token, old?.active ? 'update' : 'create', name, ip, at, guard),
         mutate,
@@ -140,7 +146,8 @@ async function put(request: Request, env: Env, token: Token, name: string, ip: s
 
 const toBytes = (blob: BlobValue) => Array.isArray(blob) ? Uint8Array.from(blob) : new Uint8Array(blob)
 async function handle(request: Request, env: Env): Promise<Response> {
-  const path = new URL(request.url).pathname
+  const url = new URL(request.url)
+  const path = url.pathname
   if (path === '/health') return request.method === 'GET' ? json({ ok: true }) : methodNotAllowed('GET')
   const root = '/v1/secrets'
   const list = path === root
@@ -152,8 +159,15 @@ async function handle(request: Request, env: Env): Promise<Response> {
   const ip = rawIp && rawIp.length <= 64 ? rawIp : null
   if (list) {
     if (request.method !== 'GET') return methodNotAllowed('GET')
+    const filters = url.searchParams.getAll('type')
+    const type = filters[0]
+    if (filters.length > 1 || (type !== undefined && !isSecretType(type)))
+      return error('invalid_secret_type', 400)
+    const query = 'SELECT name, version, description, updated_at, secret_type AS type FROM secrets WHERE ciphertext IS NOT NULL'
     const [records] = checked(await env.DB.batch<Metadata>([
-      env.DB.prepare('SELECT name, version, description, updated_at FROM secrets WHERE ciphertext IS NOT NULL ORDER BY name'),
+      type === undefined
+        ? env.DB.prepare(query + ' ORDER BY name')
+        : env.DB.prepare(query + ' AND secret_type = ? ORDER BY name').bind(type),
       audit(env.DB, token, 'list', null, ip, time),
     ]))
     return json(records?.results ?? [])
@@ -168,13 +182,13 @@ async function handle(request: Request, env: Env): Promise<Response> {
       audit(env.DB, token, 'delete', name, ip, time, {
         sql: 'EXISTS (SELECT 1 FROM secrets WHERE name = ? AND ciphertext IS NOT NULL)', params: [name],
       }),
-      env.DB.prepare('UPDATE secrets SET ciphertext = NULL, iv = NULL, description = NULL, updated_at = ? WHERE name = ? AND ciphertext IS NOT NULL').bind(time, name),
+      env.DB.prepare("UPDATE secrets SET ciphertext = NULL, iv = NULL, description = NULL, secret_type = 'generic', updated_at = ? WHERE name = ? AND ciphertext IS NOT NULL").bind(time, name),
     ]))
     if (logged?.meta.changes !== result?.meta.changes) throw new Error('Audit invariant failed')
     return result?.meta.changes === 1 ? new Response(null, { status: 204, headers }) : error('not_found', 404)
   }
   const [rows] = checked(await env.DB.batch<Secret>([
-    env.DB.prepare('SELECT name, version, description, updated_at, ciphertext, iv FROM secrets WHERE name = ? AND ciphertext IS NOT NULL').bind(name),
+    env.DB.prepare('SELECT name, version, description, updated_at, secret_type AS type, ciphertext, iv FROM secrets WHERE name = ? AND ciphertext IS NOT NULL').bind(name),
     audit(env.DB, token, 'read', name, ip, time, {
       sql: 'EXISTS (SELECT 1 FROM secrets WHERE name = ? AND ciphertext IS NOT NULL)', params: [name],
     }),
@@ -183,7 +197,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (!record) return error('not_found', 404)
   const key = await importMasterKey(env.MASTER_KEY)
   const value = await decrypt(key, record.name, record.version, toBytes(record.ciphertext), toBytes(record.iv))
-  return json({ name: record.name, value, version: record.version, description: record.description, updated_at: record.updated_at })
+  return json({ name: record.name, value, version: record.version, description: record.description, updated_at: record.updated_at, type: record.type })
 }
 
 export default {
