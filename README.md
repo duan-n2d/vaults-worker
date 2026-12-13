@@ -92,7 +92,7 @@ does not change encryption, token permissions, or the string value format.
 Use `app_password` for service credentials, not as a personal password manager.
 Do not store the Vaults master key inside Vaults.
 
-For an existing deployment, apply `0002_secret_types.sql` via
+For an existing deployment, apply `0004_secret_types.sql` via
 `npm run migrate:remote` before deploying this version. No key rotation or
 re-encryption is needed.
 
