@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Documentation and interactive console for the Vaults API.">
+  <meta name="color-scheme" content="light">
+  <title>Vaults · Swagger UI</title>
+  <link rel="stylesheet" href="/swagger-ui.css">
+  <link rel="stylesheet" href="/vaults.css">
+  <script src="/swagger-ui-bundle.js" defer></script>
+  <script src="/vaults.js" defer></script>
+</head>
+<body>
+  <header class="vaults-header">
+    <p class="eyebrow">CLOUDFLARE WORKERS · API CONSOLE</p>
+    <h1>Vaults</h1>
+    <p>Explore and test the API in your browser. <a href="/openapi.json">OpenAPI JSON</a></p>
+  </header>
+  <main>
+    <aside class="vaults-guide" aria-label="Getting started">
+      <strong>Quick test</strong>
+      <ol>
+        <li>Open <code>GET /health</code>, select <b>Try it out</b>, then <b>Execute</b>. No token is needed.</li>
+        <li>Select <b>Authorize</b> and enter your Vaults token without the <code>Bearer</code> prefix.</li>
+        <li>Try <code>GET /v1/secrets</code>. Use disposable test data for PUT and DELETE.</li>
+      </ol>
+      <p>Reloading this page clears the token. Never enter <code>MASTER_KEY</code> here.</p>
+    </aside>
+    <div id="swagger-ui"></div>
+    <noscript>Enable JavaScript to use Swagger UI, or open the <a href="/openapi.json">OpenAPI specification</a>.</noscript>
+  </main>
+</body>
+</html>

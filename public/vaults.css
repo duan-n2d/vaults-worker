@@ -1,0 +1,25 @@
+:root {
+  --dark: #132436;
+  --ink: #172e42;
+  --muted: #3a566c;
+  --line: #d8e4eb;
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--ink); background: #f7fafc; font-family: system-ui, sans-serif; }
+.vaults-header { background: var(--dark); color: #fff; padding: 2rem max(1rem, calc((100% - 1200px) / 2)); }
+.vaults-header h1 { margin: .25rem 0 .45rem; font-size: clamp(2rem, 6vw, 3.4rem); line-height: 1.1; }
+.vaults-header p { margin: 0; }
+.vaults-header a { color: #b8eaff; margin-left: .45rem; }
+.eyebrow { letter-spacing: .12em; font-size: .73rem; font-weight: 700; color: #a8d7e6; }
+.vaults-guide { margin: 1rem auto 0; max-width: 1200px; width: calc(100% - 2rem); padding: .95rem 1rem; border: 1px solid var(--line); border-radius: .55rem; background: #fff; }
+.vaults-guide ol { margin: .4rem 0; padding-left: 1.2rem; }
+.vaults-guide p { color: var(--muted); margin: .45rem 0 0; }
+.swagger-ui .curl-command { display: none !important; }
+.swagger-ui .opblock-summary-path { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .vaults-header { padding: 1.4rem 1rem; }
+  .vaults-header a { display: block; margin: .45rem 0 0; }
+  .swagger-ui .info { margin: 1.5rem 0; }
+  .swagger-ui .wrapper { padding-inline: .75rem; }
+  .swagger-ui .opblock .opblock-summary-description { display: none; }
+}
