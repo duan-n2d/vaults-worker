@@ -16,24 +16,25 @@ export async function importMasterKey(value: string | undefined): Promise<Crypto
   }
 }
 
-const gcm = (name: string, version: number, iv: Uint8Array<ArrayBuffer>) => ({
+const gcm = (vault: string, name: string, version: number, iv: Uint8Array<ArrayBuffer>) => ({
   name: 'AES-GCM',
   iv,
-  additionalData: encoder.encode(name + '|' + version),
+  // Preserve existing ciphertext in default; other vaults have separate AAD domains.
+  additionalData: encoder.encode(vault === 'default' ? `${name}|${version}` : `vaults:v1|${vault}|${name}|${version}`),
   tagLength: 128,
 })
 
-export async function encrypt(key: CryptoKey, name: string, version: number, value: Uint8Array<ArrayBuffer>) {
+export async function encrypt(key: CryptoKey, vault: string, name: string, version: number, value: Uint8Array<ArrayBuffer>) {
   const iv = crypto.getRandomValues(new Uint8Array(12))
-  const ciphertext = await crypto.subtle.encrypt(gcm(name, version, iv), key, value)
+  const ciphertext = await crypto.subtle.encrypt(gcm(vault, name, version, iv), key, value)
   return { ciphertext, iv: iv.buffer }
 }
 
 export async function decrypt(
-  key: CryptoKey, name: string, version: number, ciphertext: Uint8Array<ArrayBuffer>, iv: Uint8Array<ArrayBuffer>,
+  key: CryptoKey, vault: string, name: string, version: number, ciphertext: Uint8Array<ArrayBuffer>, iv: Uint8Array<ArrayBuffer>,
 ): Promise<string> {
   if (iv.byteLength !== 12) throw new Error('Invalid record')
-  const plaintext = await crypto.subtle.decrypt(gcm(name, version, iv), key, ciphertext)
+  const plaintext = await crypto.subtle.decrypt(gcm(vault, name, version, iv), key, ciphertext)
   return decoder.decode(plaintext)
 }
 
