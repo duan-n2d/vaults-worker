@@ -98,8 +98,29 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Unknown, blank, or repeated secret type filter.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
-        }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "type",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/SecretType"
+            },
+            "description": "Return only one secret type. Omit this parameter to list all active secrets."
+          }
+        ]
       }
     },
     "/v1/secrets/{name}": {
@@ -194,7 +215,8 @@
               },
               "example": {
                 "value": "example-only",
-                "description": "Swagger test"
+                "description": "Swagger test",
+                "type": "api_key"
               }
             }
           }
@@ -379,13 +401,17 @@
           "updated_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SecretType"
           }
         },
         "required": [
           "name",
           "version",
           "description",
-          "updated_at"
+          "updated_at",
+          "type"
         ]
       },
       "Secret": {
@@ -413,6 +439,9 @@
           },
           "value": {
             "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/SecretType"
           }
         },
         "required": [
@@ -420,7 +449,8 @@
           "version",
           "description",
           "updated_at",
-          "value"
+          "value",
+          "type"
         ]
       },
       "WriteRequest": {
@@ -433,6 +463,14 @@
           "description": {
             "type": "string",
             "description": "Maximum 1 KiB in UTF-8. Omit to keep the existing description or send an empty string to clear it."
+          },
+          "type": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SecretType"
+              }
+            ],
+            "description": "Optional. Defaults to generic on creation; omission preserves the existing type when updating."
           }
         },
         "required": [
@@ -459,6 +497,18 @@
           "name",
           "version"
         ]
+      },
+      "SecretType": {
+        "type": "string",
+        "enum": [
+          "generic",
+          "api_key",
+          "access_token",
+          "app_password",
+          "database_credentials",
+          "encryption_key"
+        ],
+        "description": "Classification metadata only; it does not enforce a value format or grant access."
       }
     }
   }
