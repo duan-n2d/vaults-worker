@@ -93,15 +93,22 @@ if(kind==='routes'){
   a.deepEqual(data('create'),{name:'team/key',version:1})
   a.equal(data('read').value,'example-vault-first')
   a.equal(data('read').description,'first description')
+  a.equal(data('read').type,'api_key')
   a.deepEqual(data('update'),{name:'team/key',version:2})
   a.equal(data('updated_read').value,'example-vault-second')
   a.equal(data('updated_read').description,'first description')
+  a.equal(data('updated_read').type,'api_key')
   const list=data('list')
   a.equal(list.length,1)
-  a.deepEqual(Object.keys(list[0]).sort(),['description','name','updated_at','version'])
+  a.deepEqual(Object.keys(list[0]).sort(),['description','name','type','updated_at','version'])
   a.equal(list[0].version,2)
+  a.deepEqual(data('filter_api_key'),list)
+  a.deepEqual(data('filter_generic_empty'),[])
+  for (const label of ['invalid_secret_type', 'null_secret_type', 'invalid_filter', 'duplicate_filter', 'blank_filter'])
+    a.deepEqual(data(label),{error:'invalid_secret_type'})
   a.deepEqual(data('list_after_delete'),[])
   a.deepEqual(data('recreate'),{name:'team/key',version:3})
+  a.equal(data('recreated_read').type,'generic')
   a.equal(data('read_large').value,'é'.repeat(32768))
   a.equal(data('read_empty').value,'')
   a.equal(data('read_bom').value,'\ufeffsurvives')
@@ -111,6 +118,12 @@ if(kind==='routes'){
   a.match(fs.readFileSync(d+'/read.headers','utf8'),/^cache-control:\s*no-store/im)
   a.match(fs.readFileSync(d+'/unsupported.headers','utf8'),/^allow:\s*GET, PUT, DELETE/im)
   a.deepEqual([1,2,3,4].map(i=>data('concurrent'+i).version).sort(),[2,3,4,5])
+}
+if(kind==='retype'){
+  a.deepEqual(data('retype'),{name:'team/key',version:4})
+  a.equal(data('retyped_read').type,'access_token')
+  a.equal(data('retyped_read').value,'example-vault-recreated')
+  a.deepEqual(data('filter_access_token').map(x=>x.name),['team/key'])
 }
 JS
 }
@@ -148,18 +161,27 @@ req unknown 404 GET /else "$write_token"
 req read_only_put 403 PUT "$p" "$read_token" -d '{"value":"should-not-write"}'
 req invalid_json 400 PUT "$p" "$write_token" -d '{"value":'
 req invalid_type 400 PUT "$p" "$write_token" -d '{"value":12}'
+req invalid_secret_type 400 PUT "$p" "$write_token" -d '{"value":"dummy","type":"unknown"}'
+req null_secret_type 400 PUT "$p" "$write_token" -d '{"value":"dummy","type":null}'
 req invalid_unicode 400 PUT "$p" "$write_token" -d '{"value":"\ud800"}'
-req create 201 PUT "$p" "$write_token" -d '{"value":"example-vault-first","description":"first description"}'
+req create 201 PUT "$p" "$write_token" -d '{"value":"example-vault-first","description":"first description","type":"api_key"}'
 req read 200 GET "$p" "$read_token"
 req update 200 PUT "$p" "$write_token" -d '{"value":"example-vault-second"}'
 req updated_read 200 GET "$p" "$write_token"
 req list 200 GET /v1/secrets "$read_token"
+req filter_api_key 200 GET '/v1/secrets?type=api_key' "$read_token"
+req filter_generic_empty 200 GET '/v1/secrets?type=generic' "$read_token"
+req invalid_filter 400 GET '/v1/secrets?type=unknown' "$read_token"
+req duplicate_filter 400 GET '/v1/secrets?type=generic&type=api_key' "$read_token"
+req blank_filter 400 GET '/v1/secrets?type=' "$read_token"
+req unauthorized_filter 401 GET '/v1/secrets?type=api_key' ''
 req read_only_delete 403 DELETE "$p" "$read_token"
 req delete 204 DELETE "$p" "$write_token"
 req read_missing 404 GET "$p" "$read_token"
 req delete_missing 404 DELETE "$p" "$write_token"
 req list_after_delete 200 GET /v1/secrets "$read_token"
 req recreate 201 PUT "$p" "$write_token" -d '{"value":"example-vault-recreated"}'
+req recreated_read 200 GET "$p" "$read_token"
 node - "$work" <<'JS'
 const fs=require('node:fs'); const dir=process.argv[2]
 for(const [name,count] of [['limit',32768],['over',32769]])fs.writeFileSync(dir+'/'+name,JSON.stringify({value:'é'.repeat(count)}))
@@ -223,4 +245,8 @@ req tamper_version 500 GET /v1/secrets/tamper-one "$read_token"
 grep -q '"error":"internal_error"' "$work/tamper_name.json"
 grep -q '"error":"internal_error"' "$work/tamper_version.json"
 echo 'PASS AAD rejects ciphertext swapped by name or version'
+req retype 200 PUT "$p" "$write_token" -d '{"value":"example-vault-recreated","type":"access_token"}'
+req retyped_read 200 GET "$p" "$read_token"
+req filter_access_token 200 GET '/v1/secrets?type=access_token' "$read_token"
+js retype
 echo 'All local Cloudflare Worker + D1 smoke checks passed.'
