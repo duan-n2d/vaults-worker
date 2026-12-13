@@ -19,7 +19,7 @@ flowchart LR
 - [`wrangler.toml`](wrangler.toml) selects the Worker and D1 binding, mounts `public/`, and sends `/health` and `/v1/*` to the Worker before static assets.
 - [`src/index.ts`](src/index.ts) owns route dispatch, input limits, Bearer verification, authorization, D1 queries, auditing, and HTTP responses.
 - [`src/crypto.ts`](src/crypto.ts) wraps Web Crypto. No external encryption service or library receives plaintext.
-- [`migrations/0001_init.sql`](migrations/0001_init.sql) defines the schema. Wrangler maintains a separate migration ledger.
+- [`migrations/0001_init.sql`](migrations/0001_init.sql) defines the base schema. [`0002_secret_types.sql`](migrations/0002_secret_types.sql) adds classification with a `generic` default, without rewriting encrypted payloads. Wrangler maintains a separate migration ledger.
 - [`public/`](public/) contains vendored Swagger UI, its initializer, the OpenAPI specification, and static security headers. Swagger and the API share an origin. Browser requests are restricted to that origin and known API/docs paths; there is no CDN script or external validation request.
 - [`scripts/`](scripts/) contains token tooling and isolated D1/Worker smoke tests.
 
@@ -29,7 +29,7 @@ flowchart LR
 
 | Store | Contents | Security notes |
 | --- | --- | --- |
-| `secrets` | Name (primary key), version, ciphertext, IV, optional description, UTC update time | Only the value is encrypted. An active record has non-null ciphertext; a deleted record retains its name, version and deletion timestamp but no ciphertext, IV, or description. |
+| `secrets` | Name (primary key), version, ciphertext, IV, optional description, `secret_type`, UTC update time | Only the value is encrypted. An active record has non-null ciphertext; a deleted record retains its name, version and deletion timestamp but no ciphertext, IV, or description. |
 | `api_tokens` | UUID (primary key), unique SHA-256 hash, `can_write` | Generated tokens contain 256 bits of randomness. The raw token is not stored. A read-only token can list and read **all** secrets. |
 | `audit_log` | Event ID, token ID, action, optional secret name, source IP when available, UTC timestamp | No keys, token hashes, headers, or values. Audit rows outlive token revocation. Audit data is not encrypted or tamper-evident. |
 | Worker secret binding | `MASTER_KEY`: 32 random bytes encoded as standard Base64 | Stored separately from D1 and Git. The raw key is not returned by the API. |
@@ -41,7 +41,7 @@ Names are 1–128 characters drawn from ASCII letters, numbers, underscore, peri
 ### Authenticate and read
 
 1. Parse the Bearer header. Compute SHA-256 of the presented token and look up its hash with a bound SQL parameter. Missing or unknown tokens return `401`.
-2. Listing selects metadata for active secrets, never values. The metadata query and audit insert execute together in a D1 batch. A single-secret read retrieves the active row and records the access if the row exists.
+2. Listing selects metadata for active secrets, never values. The optional `type` filter is validated against the supported enum and bound as a SQL parameter. The metadata query and audit insert execute together in a D1 batch. A single-secret read retrieves the active row and records the access if the row exists.
 3. For a single-secret read, import the master key and decrypt the value. A wrong key or corrupted record results in a generic `500`. The read event may already be in the audit log, because it records retrieval of the stored record, not successful decryption.
 4. API responses use `Cache-Control: no-store`. The single-secret response contains plaintext; keep it out of browser screenshots, shared output, and logs.
 
@@ -64,11 +64,11 @@ sequenceDiagram
 
 A valid read-only token receives `403` for writes. Each successful PUT increments the version. A bounded compare-and-swap loop guards the prior version and active/deleted state. The matching audit and data statements are submitted together, and the Worker checks that their affected-row counts agree. If retries are exhausted it returns a generic server error code (`write_conflict_retry`). This is internal concurrency control; there is no client-visible compare-and-swap or ETag.
 
-Each write uses AES-256-GCM with a random 12-byte IV and a 128-bit authentication tag. Additional authenticated data is the UTF-8 string `name + "|" + version`. Binding the ciphertext to its name and version detects moving it between records or versions. It does not prevent a privileged database actor from restoring a complete older row with its original version and ciphertext, editing metadata, or deleting data. Omitted descriptions preserve the previous value on active records; an empty string clears it.
+Each write uses AES-256-GCM with a random 12-byte IV and a 128-bit authentication tag. Additional authenticated data is the UTF-8 string `name + "|" + version`. Binding the ciphertext to its name and version detects moving it between records or versions. It does not prevent a privileged database actor from restoring a complete older row with its original version and ciphertext, editing metadata, or deleting data. Omitted descriptions and types preserve their previous values on active records; an empty description clears it. Type classification is plaintext metadata only and is not part of the cryptographic binding or access policy.
 
 ### Delete and audit
 
-DELETE needs a write-enabled token. A transactional batch audits the operation and clears ciphertext, IV, and description for an existing active record. It returns `204`, or `404` if no active record exists. Recreating the name uses its next version, so it does not reuse the prior version. There is no API-visible value history. A delete does not guarantee erasure from backups, exports, or D1 recovery history.
+DELETE needs a write-enabled token. A transactional batch audits the operation and clears ciphertext, IV, and description and resets the classification to `generic` for an existing active record. It returns `204`, or `404` if no active record exists. Recreating the name uses its next version, so it does not reuse the prior version. There is no API-visible value history. A delete does not guarantee erasure from backups, exports, or D1 recovery history.
 
 Audit actions are `list`, `read`, `create`, `update`, and `delete`. Missing/invalid credentials, rejected requests, and lookups with no active record are not audited here. Successful list and existing-record read requests still **write** audit rows (and update the audit index). Consider read traffic when estimating D1 write quota and storage growth.
 

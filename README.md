@@ -57,12 +57,30 @@ Open the Worker root URL. Select **Authorize**, enter the original Vaults token 
 | Method | Path | Result |
 | --- | --- | --- |
 | GET | `/health` | Liveness check; no token required |
-| GET | `/v1/secrets` | List metadata without secret values |
+| GET | `/v1/secrets` | List metadata without secret values; optionally filter by `?type=api_key` |
 | GET | `/v1/secrets/{name}` | Return metadata and the decrypted value |
 | PUT | `/v1/secrets/{name}` | Create or update; requires a write-enabled token |
 | DELETE | `/v1/secrets/{name}` | Remove the active secret; requires a write-enabled token |
 
 All secret routes require `Authorization: Bearer <token>`. A successful PUT returns the name and version with status `201` for creation or `200` for an update. DELETE returns `204` for an active secret or `404` if none exists. Values are limited to 64 KiB after UTF-8 encoding; descriptions are limited to 1 KiB. Use `encodeURIComponent(name)` to encode a name with slashes as a single path segment. The two special names `.` and `..` must be sent as `%252E` and `%252E%252E` to avoid URL normalization.
+
+### Secret types
+
+Set the optional `type` field on PUT: `generic`, `api_key`, `access_token`,
+`app_password`, `database_credentials`, or `encryption_key`. For example:
+`{"value":"test-key","type":"api_key"}`. Reads and lists return `type` as metadata,
+and `GET /v1/secrets?type=api_key` returns only matching secrets. The query is optional.
+
+Existing records and newly created records without a type are `generic`.
+Omitting `type` during an update preserves its current value. Unknown types
+return `400`; a list filter must be supplied at most once. Classification
+does not change encryption, token permissions, or the string value format.
+Use `app_password` for service credentials, not as a personal password manager.
+Do not store the Vaults master key inside Vaults.
+
+For an existing deployment, apply `0002_secret_types.sql` via
+`npm run migrate:remote` before deploying this version. No key rotation or
+re-encryption is needed.
 
 ### Smoke test with curl
 
