@@ -23,7 +23,8 @@
       <ol>
         <li>Open <code>GET /health</code>, select <b>Try it out</b>, then <b>Execute</b>. No token is needed.</li>
         <li>Select <b>Authorize</b> and enter your Vaults token without the <code>Bearer</code> prefix.</li>
-        <li>Try <code>GET /v1/secrets</code>. Use disposable test data for PUT and DELETE.</li>
+        <li>Run <code>GET /v1/vault</code> to see your token's vault. Then use the scoped routes under <b>Scoped secrets</b>.</li>
+        <li>Use disposable test data for PUT and DELETE. Legacy <code>/v1/secrets</code> only works with default-vault tokens.</li>
       </ol>
       <p>Reloading this page clears the token. Never enter <code>MASTER_KEY</code> here.</p>
     </aside>

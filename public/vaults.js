@@ -19,7 +19,9 @@ SwaggerUIBundle({
     const target = new URL(request.url, window.location.origin);
     if (target.origin !== window.location.origin ||
         !(target.pathname === '/openapi.json' || target.pathname === '/health' ||
-          target.pathname === '/v1/secrets' || target.pathname.startsWith('/v1/secrets/'))) {
+          target.pathname === '/v1/vault' ||
+          target.pathname === '/v1/secrets' || target.pathname.startsWith('/v1/secrets/') ||
+          /^\/v1\/vaults\/[a-z0-9][a-z0-9_-]{0,31}\/secrets(\/.*)?$/.test(target.pathname))) {
       throw new Error('Swagger UI can only send requests to the same-origin Vaults API.');
     }
     request.credentials = 'omit';
