@@ -2,7 +2,7 @@
 
 Vaults is a self-hosted secret store for Cloudflare Workers and D1. It encrypts secret values before storing them and exposes a small Bearer-authenticated REST API. Swagger UI runs on the same origin as the API.
 
-[Architecture](ARCHITECTURE.md) · [OpenAPI specification](public/openapi.json) · [Apache-2.0 license](LICENSE)
+[Architecture](ARCHITECTURE.md) · [Release and isolation plan](RELEASE.md) · [OpenAPI specification](public/openapi.json) · [Apache-2.0 license](LICENSE)
 
 This repository does not include a hosted vault. The bundled Swagger console is available locally or on an instance you deploy.
 
@@ -28,7 +28,7 @@ Keep `--local` on local database commands. Do not commit `.dev.vars` or use the 
 
 1. Run `npm ci` and `npx wrangler login`. Confirm the intended account with `npx wrangler whoami`. With multiple accounts, pin your target with `CLOUDFLARE_ACCOUNT_ID` (PowerShell: `$env:CLOUDFLARE_ACCOUNT_ID = '<your-account-id>'`). If the account does not appear in `whoami`, reauthenticate before running any write commands.
 2. Run `npx wrangler d1 create vaults` (or choose a unique name). Update `database_name` and replace the placeholder `database_id` in `wrangler.toml` with the new values. The checked-in UUID is for isolated local development only. If you already operate your own Vaults database, reuse that database rather than creating a duplicate.
-3. Apply migrations with `npm run migrate:remote`, then deploy with `npm run deploy`. On a first deployment, secret operations cannot read or write encrypted values until the key is configured.
+3. Apply migrations with `npm run migrate:remote`, then deploy with `npm run deploy`. For an existing installation, rehearse locally, take a recovery point, and apply migrations before switching the Worker. Do not issue expiring tokens or rely on soft revocation until the new Worker serves all traffic. On a first deployment, secret operations cannot read or write encrypted values until the key is configured.
 4. **First initialization only:** generate a 32-byte key encoded as standard Base64. For example, run the command below locally and store the output in a secure backup outside Git and D1. Run `npx wrangler secret put MASTER_KEY` and paste that key at the prompt. On an existing Worker, use `npx wrangler secret list` to check for the key name without reading its value. Do not replace an existing key or accept an unexpected prompt to create another Worker.
 5. Create and register a token as described below. Verify `GET /health`, authenticated `GET /v1/secrets`, and create/read/delete a disposable secret before storing real data.
 
@@ -42,11 +42,25 @@ Run `npm run token` for a read-only token or `npm run token -- --write` for a to
 
 If copying the generated command loses its arguments, save just the generated SQL (without the surrounding shell quotes) to a temporary `register.sql`, then run `npx wrangler d1 execute DB --remote --file register.sql`. Delete that file afterward; do not commit it. A token starting with `kv_` belongs only in the client or a password manager. Do not share terminal transcripts or screenshots containing a key, token, or secret value.
 
-To revoke a token, run the following SQL against the correct database using that token's UUID. Replace the angle-bracket placeholder with the actual ID. Confirm one row is returned. If a token was exposed, revoke it before issuing a replacement.
+Optional flags:
+
+- `--name <label>`: non-sensitive operator label. Do not put credentials in it.
+- `--expires <time>`: set an expiration as positive whole days or an ISO timestamp with an explicit time zone. The CLI normalizes time to UTC with milliseconds. Without it, the token does not expire.
+- `--scope <prefix>`: stage a future prefix in the database. **Prefix authorization is not enabled in this release.** The new Worker rejects such a token with `403` instead of granting unrestricted access. Do not issue staged tokens against an older Worker, which ignores the column.
+
+Example for a disposable local writer:
+
+```bash
+npm run token -- --local --write --name "Local smoke writer" --expires 7
+```
+
+To revoke without deleting the token record, run this prepared SQL with the current UTC `new Date().toISOString()` and the token UUID bound in that order. Confirm the returned ID; no row means the token is unknown or already revoked. Never pass the raw token to SQL.
 
 ```sql
-DELETE FROM api_tokens WHERE id = '<token-id>' RETURNING id;
+UPDATE api_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL RETURNING id;
 ```
+
+An older Worker still works against the migrated schema, but it **ignores** expiration, soft revocation, and staged prefixes. Do not roll back to that binary with these tokens registered. If one is exposed and older Workers can still serve traffic, delete its hash row to revoke it across all versions. Requests that already passed authentication can finish. Token timestamps are operational metadata; this release does not update `last_used_at`.
 
 ### Use Swagger
 
@@ -57,12 +71,30 @@ Open the Worker root URL. Select **Authorize**, enter the original Vaults token 
 | Method | Path | Result |
 | --- | --- | --- |
 | GET | `/health` | Liveness check; no token required |
-| GET | `/v1/secrets` | List metadata without secret values |
+| GET | `/v1/secrets` | List metadata without secret values; optionally filter by `?type=api_key` |
 | GET | `/v1/secrets/{name}` | Return metadata and the decrypted value |
 | PUT | `/v1/secrets/{name}` | Create or update; requires a write-enabled token |
 | DELETE | `/v1/secrets/{name}` | Remove the active secret; requires a write-enabled token |
 
-All secret routes require `Authorization: Bearer <token>`. A successful PUT returns the name and version with status `201` for creation or `200` for an update. DELETE returns `204` for an active secret or `404` if none exists. Values are limited to 64 KiB after UTF-8 encoding; descriptions are limited to 1 KiB. Use `encodeURIComponent(name)` to encode a name with slashes as a single path segment. The two special names `.` and `..` must be sent as `%252E` and `%252E%252E` to avoid URL normalization.
+All secret routes require `Authorization: Bearer <token>`. Missing, invalid, expired, and revoked credentials return `401`. A token with a staged prefix returns `403`. A successful PUT returns the name and version with status `201` for creation or `200` for an update. DELETE returns `204` for an active secret or `404` if none exists. Values are limited to 64 KiB after UTF-8 encoding; descriptions are limited to 1 KiB. Use `encodeURIComponent(name)` to encode a name with slashes as a single path segment. The two special names `.` and `..` must be sent as `%252E` and `%252E%252E` to avoid URL normalization.
+
+### Secret types
+
+Set the optional `type` field on PUT: `generic`, `api_key`, `access_token`,
+`app_password`, `database_credentials`, or `encryption_key`. For example:
+`{"value":"test-key","type":"api_key"}`. Reads and lists return `type` as metadata,
+and `GET /v1/secrets?type=api_key` returns only matching secrets. The query is optional.
+
+Existing records and newly created records without a type are `generic`.
+Omitting `type` during an update preserves its current value. Unknown types
+return `400`; a list filter must be supplied at most once. Classification
+does not change encryption, token permissions, or the string value format.
+Use `app_password` for service credentials, not as a personal password manager.
+Do not store the Vaults master key inside Vaults.
+
+For an existing deployment, apply `0002_secret_types.sql` via
+`npm run migrate:remote` before deploying this version. No key rotation or
+re-encryption is needed.
 
 ### Smoke test with curl
 
