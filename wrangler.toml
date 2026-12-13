@@ -1,0 +1,15 @@
+name = "vaults"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+keep_vars = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "vaults"
+# Placeholder for local development. Replace it before any remote command.
+database_id = "00000000-0000-4000-8000-000000000001"
+migrations_dir = "migrations"
+
+[assets]
+directory = "./public"
+run_worker_first = ["/health", "/v1/*"]

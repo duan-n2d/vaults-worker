@@ -1,0 +1,9 @@
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+*.log
+register.sql
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
